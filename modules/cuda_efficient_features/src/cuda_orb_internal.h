@@ -37,15 +37,13 @@ namespace cv
 	{
 		namespace gpu
 		{
-                        void computeORB(const GpuMat &integral, const GpuMat &keypoints, GpuMat &descriptors,
+                        void computeORB(const GpuMat &image, const GpuMat &keypoints, GpuMat &descriptors,
                                                         float scaleFactor, int paramSize, Size patchSize, bool wrapHorizontal,
                                                         const SphericalSamplingParams &sphericalParams, cudaStream_t stream);
 
                         void normalizeSphericalKeypoints(GpuMat &keypoints, Size imageSize,
                                 const SphericalLensParams &lensParams, const SphericalProjection &projection,
                                 cudaStream_t stream);
-
-                        void calcIntegralImage(const GpuMat &src, GpuMat &dst, Stream &stream);
 
 		} // namespace gpu
 	} // namespace cuda

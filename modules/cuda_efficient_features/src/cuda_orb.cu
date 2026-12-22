@@ -44,8 +44,7 @@ namespace gpu
 {
 
 static constexpr float CV_DEGREES_TO_RADS = 0.017453292519943295f;
-static constexpr float CV_PI_F = 3.14159265358979323846f;
-static constexpr float CV_2PI_F = 6.2831853071795864769f;
+static constexpr int ORB_BYTES = 32;  // One warp per 256-bit descriptor.
 
 static __device__ __constant__ int ORB_PATTERN[256 * 4] = {
          8, -3,  9,  5,  4,  2,  7, -12, -11,  9, -8,  2,  7, -12, 12, -13,
@@ -114,7 +113,7 @@ static __device__ __constant__ int ORB_PATTERN[256 * 4] = {
          7,  3, 12,  4,  9, -7, 10, -2,  7,  0, 12, -2, -1, -6,  0, -11,
 };
 
-static __device__ inline float getPixel(const int *integral, int integralStep, int width, int height, int x, int y, bool wrapHorizontal)
+static __device__ inline float getPixel(const uchar *image, int imageStep, int width, int height, int x, int y, bool wrapHorizontal)
 {
         if (wrapHorizontal)
         {
@@ -128,15 +127,10 @@ static __device__ inline float getPixel(const int *integral, int integralStep, i
 
         y = (y < 0) ? 0 : ((y >= height) ? (height - 1) : y);
 
-        const int idx = (y + 1) * integralStep + (x + 1);
-        const int idxL = (y + 1) * integralStep + x;
-        const int idxT = y * integralStep + (x + 1);
-        const int idxTL = y * integralStep + x;
-
-        return static_cast<float>(integral[idx] - integral[idxL] - integral[idxT] + integral[idxTL]);
+        return static_cast<float>(image[y * imageStep + x]);
 }
 
-static __device__ inline float sampleBilinear(const int *integral, int integralStep, int width, int height, float x, float y, bool wrapHorizontal)
+static __device__ inline float sampleBilinear(const uchar *image, int imageStep, int width, int height, float x, float y, bool wrapHorizontal)
 {
         if (wrapHorizontal)
         {
@@ -154,10 +148,10 @@ static __device__ inline float sampleBilinear(const int *integral, int integralS
 
         const int x1 = wrapHorizontal ? ((x0 + 1) % width) : (x0 + 1);
 
-        const float i00 = getPixel(integral, integralStep, width, height, x0, y0, wrapHorizontal);
-        const float i10 = getPixel(integral, integralStep, width, height, x1, y0, wrapHorizontal);
-        const float i01 = getPixel(integral, integralStep, width, height, x0, y0 + 1, wrapHorizontal);
-        const float i11 = getPixel(integral, integralStep, width, height, x1, y0 + 1, wrapHorizontal);
+        const float i00 = getPixel(image, imageStep, width, height, x0, y0, wrapHorizontal);
+        const float i10 = getPixel(image, imageStep, width, height, x1, y0, wrapHorizontal);
+        const float i01 = getPixel(image, imageStep, width, height, x0, y0 + 1, wrapHorizontal);
+        const float i11 = getPixel(image, imageStep, width, height, x1, y0 + 1, wrapHorizontal);
 
         const float i0 = i00 + dx * (i10 - i00);
         const float i1 = i01 + dx * (i11 - i01);
@@ -216,11 +210,13 @@ __global__ void normalizeSphericalKeypointsKernel(float4 *keypoints, int nkeypoi
         keypoints[idx] = kp;
 }
 
-__global__ void computeORBKernel(const int *integral, int integralStep, int width, int height, const float4 *keypoints,
+__global__ void computeORBKernel(const uchar *image, int imageStep, int width, int height, const float4 *keypoints,
         int nkeypoints, unsigned char *descriptors, int descriptorStep, float scaleFactor, int patternSize, int patchSize,
         bool wrapHorizontal, SphericalSamplingParams sphericalParams)
 {
-        const int idx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+        // Each warp writes a descriptor. A lane owns one byte, including its eight bit comparisons.
+        const int idx = blockIdx.x * (blockDim.x / ORB_BYTES) + threadIdx.x / ORB_BYTES;
+        const int byteIndex = threadIdx.x % ORB_BYTES;
         if (idx >= nkeypoints)
                 return;
 
@@ -236,7 +232,8 @@ __global__ void computeORBKernel(const int *integral, int integralStep, int widt
         const bool sphericalEnabled = sphericalParams.enabled != 0;
         const bool equiWrap = wrapHorizontal && (sphericalParams.wrapHorizontal != 0) && !sphericalEnabled;
 
-        for (int i = 0; i < patternSize; i += 8)
+        const int i = byteIndex * 8;
+        if (i < patternSize)
         {
                 unsigned char byte = 0;
                 for (int bit = 0; bit < 8 && (i + bit) < patternSize; ++bit)
@@ -264,30 +261,31 @@ __global__ void computeORBKernel(const int *integral, int integralStep, int widt
                                 sampleY2 = mapped2.y;
                         }
 
-                        const float v1 = sampleBilinear(integral, integralStep, width, height, sampleX1, sampleY1, equiWrap);
-                        const float v2 = sampleBilinear(integral, integralStep, width, height, sampleX2, sampleY2, equiWrap);
+                        const float v1 = sampleBilinear(image, imageStep, width, height, sampleX1, sampleY1, equiWrap);
+                        const float v2 = sampleBilinear(image, imageStep, width, height, sampleX2, sampleY2, equiWrap);
 
                         byte |= static_cast<unsigned char>((v1 < v2) ? (1u << bit) : 0u);
                 }
-                dst[i / 8] = byte;
+                dst[byteIndex] = byte;
         }
 }
 
-void computeORB(const GpuMat &integral, const GpuMat &keypoints, GpuMat &descriptors, float scaleFactor, int paramSize,
+void computeORB(const GpuMat &image, const GpuMat &keypoints, GpuMat &descriptors, float scaleFactor, int paramSize,
         Size patchSize, bool wrapHorizontal, const SphericalSamplingParams &sphericalParams, cudaStream_t stream)
 {
-        CV_Assert(paramSize <= 256);
+        CV_Assert(paramSize <= ORB_BYTES * 8);
 
         const int descriptorSize = (paramSize + 7) / 8;
         CV_Assert(descriptors.type() == CV_8U && descriptors.cols == descriptorSize);
         CV_Assert(keypoints.type() == CV_32FC4);
-        CV_Assert(integral.type() == CV_32S);
+        CV_Assert(image.type() == CV_8U);
 
-        const dim3 block(256);
-        const dim3 grid((keypoints.rows + block.x - 1) / block.x);
+        constexpr int pointsPerBlock = 8;
+        const dim3 block(pointsPerBlock * ORB_BYTES);
+        const dim3 grid((keypoints.rows + pointsPerBlock - 1) / pointsPerBlock);
 
-        computeORBKernel<<<grid, block, 0, stream>>>(integral.ptr<int>(), static_cast<int>(integral.step / sizeof(int)),
-                integral.cols - 1, integral.rows - 1, keypoints.ptr<float4>(), keypoints.rows, descriptors.ptr<unsigned char>(),
+        computeORBKernel<<<grid, block, 0, stream>>>(image.ptr<uchar>(), static_cast<int>(image.step),
+                image.cols, image.rows, keypoints.ptr<float4>(), keypoints.rows, descriptors.ptr<unsigned char>(),
                 static_cast<int>(descriptors.step), scaleFactor, paramSize, patchSize.width, wrapHorizontal, sphericalParams);
         CUDA_CHECK(cudaGetLastError());
 

@@ -54,7 +54,6 @@ namespace cv
                         struct ORBBuffers
                         {
                                 GpuMat image;
-                                GpuMat integral;
                                 GpuMat keypoints;
                                 GpuMat descriptors;
                                 Size lensBaseSize;
@@ -164,8 +163,6 @@ namespace cv
                                         }
                                 }
 
-                                gpu::calcIntegralImage(buffers.image, buffers.integral, stream);
-
                                 getKeypointsMat(_keypoints, buffers.keypoints, stream);
 
                                 if constexpr (WrapHorizontal)
@@ -178,7 +175,7 @@ namespace cv
 
                                 getOutputMat(_descriptors, buffers.descriptors, buffers.keypoints.rows, PARAM_SIZE / 8, CV_8U);
 
-                                gpu::computeORB(buffers.integral, buffers.keypoints, buffers.descriptors, scaleFactor, PARAM_SIZE,
+                                gpu::computeORB(buffers.image, buffers.keypoints, buffers.descriptors, scaleFactor, PARAM_SIZE,
                                         PATCH_SIZE, WrapHorizontal && projection.wrapHorizontal, sphericalParams,
                                         StreamAccessor::getStream(stream));
 

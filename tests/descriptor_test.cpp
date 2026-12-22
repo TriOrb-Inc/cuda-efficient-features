@@ -4,7 +4,7 @@
 
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
-#include <opencv2/highgui.hpp>
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/cudafeatures2d.hpp>
 
 #include <efficient_descriptors.h>
@@ -109,4 +109,27 @@ TEST_P(DescriptorTest, HashSIFT)
 	const int maxErrors = cvFloor(1e-4 * descriptorsCPU.size().area());
 
 	EXPECT_LE(errors, maxErrors);
+}
+
+TEST(ORBDescriptorTest, PartialBlockMatchesIndividualKeypoints)
+{
+	// Nine points exercise a full block and the first warp of the next block.
+	cv::Mat image(97, 131, CV_8U);
+	cv::RNG(385).fill(image, cv::RNG::UNIFORM, 0, 256);
+	std::vector<cv::KeyPoint> points;
+	for (int i = 0; i < 9; ++i)
+		points.emplace_back(i * 16.f, i * 12.f, 31.f, i * 37.f);
+
+	auto orb = cv::cuda::EORB::create(1.f);
+	cv::Mat descriptors;
+	orb->compute(image, points, descriptors);
+	ASSERT_EQ(descriptors.rows, 9);
+	ASSERT_EQ(descriptors.cols, 32);
+	for (int i = 0; i < descriptors.rows; ++i)
+	{
+		std::vector<cv::KeyPoint> one{ points[i] };
+		cv::Mat expected;
+		orb->compute(image, one, expected);
+		EXPECT_EQ(cv::norm(descriptors.row(i), expected, cv::NORM_HAMMING), 0) << i;
+	}
 }
